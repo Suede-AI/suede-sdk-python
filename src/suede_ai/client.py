@@ -43,7 +43,8 @@ class SuedeClient:
             ``base_url`` and ``timeout`` are ignored on this argument.
         timeout: Per-request timeout. Defaults to 60s read / 10s connect.
         max_payment_attempts: How many times to replay after a 402. Defaults to 1
-            (one challenge, one paid retry).
+            (one challenge, one paid retry). Must be a non-negative integer;
+            zero disables signing and paid retries.
 
     Example:
         >>> client = SuedeClient(wallet_private_key="0x...")
@@ -63,6 +64,12 @@ class SuedeClient:
     ) -> None:
         if not wallet_private_key:
             raise ValueError("wallet_private_key is required")
+        if (
+            isinstance(max_payment_attempts, bool)
+            or not isinstance(max_payment_attempts, int)
+            or max_payment_attempts < 0
+        ):
+            raise ValueError("max_payment_attempts must be a non-negative integer")
         self._private_key = wallet_private_key
         self._base_url = base_url.rstrip("/")
         self._owns_client = http_client is None
@@ -117,6 +124,10 @@ class SuedeClient:
             if response.status_code != 402:
                 response.raise_for_status()
                 return _safe_json(response)
+
+            # Do not create an authorization that the retry budget cannot send.
+            if attempt == self._max_payment_attempts:
+                break
 
             challenge = _payment_challenge(response)
             accepts = challenge.get("accepts") or []

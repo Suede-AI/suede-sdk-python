@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -325,6 +326,41 @@ def test_request_raises_after_max_retries() -> None:
 
     with pytest.raises(X402Error):
         client.create_music(prompt="will keep failing")
+
+
+@pytest.mark.parametrize("retry_budget", [0, 1, 3])
+def test_exhausted_retry_budget_does_not_sign_an_unused_payment(
+    retry_budget: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signer = Mock(wraps=sign_payment)
+    monkeypatch.setattr("suede_ai.client.sign_payment", signer)
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(402, json={"accepts": [_accept_entry()]})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="https://app.suedeai.ai"
+    ) as http:
+        client = SuedeClient(
+            wallet_private_key=TEST_PRIVATE_KEY,
+            http_client=http,
+            max_payment_attempts=retry_budget,
+        )
+        with pytest.raises(X402Error, match="Payment exchange failed"):
+            client.create_music(prompt="offline retry budget test")
+
+    assert len(requests) == retry_budget + 1
+    assert "PAYMENT-SIGNATURE" not in requests[0].headers
+    assert all("PAYMENT-SIGNATURE" in request.headers for request in requests[1:])
+    assert signer.call_count == retry_budget
+
+
+@pytest.mark.parametrize("retry_budget", [-1, 1.5, True, "1", None])
+def test_invalid_retry_budget_is_rejected_before_client_creation(retry_budget) -> None:
+    with pytest.raises(ValueError, match="max_payment_attempts must be a non-negative integer"):
+        SuedeClient(wallet_private_key=TEST_PRIVATE_KEY, max_payment_attempts=retry_budget)
 
 
 def test_agent_generate_compatibility_wrapper_uses_create_music_route() -> None:
